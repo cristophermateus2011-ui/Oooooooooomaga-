@@ -1,777 +1,691 @@
 --[[
-    MM2 STYLE CONTROL PANEL
-    Para experiência própria no Roblox Studio
+    MM2Panel.client.lua
+    Interface para um jogo próprio inspirado em Murder Mystery.
 
-    LocalScript
-    StarterPlayer > StarterPlayerScripts
-
-    Recursos:
-    • Informações da rodada
-    • Player ESP
-    • Sheriff/Murderer quando fornecidos pelo servidor
-    • Controle de intensidade
-    • Imortalidade de teste validada pelo servidor
-    • STOP ALL
-    • Interface para PC e celular
+    IMPORTANTE:
+    Este LocalScript NÃO concede funções ao jogador.
+    Ele apenas solicita ações ao servidor.
 ]]
-
-------------------------------------------------------------
--- CONFIGURAÇÕES
-------------------------------------------------------------
-
-local CONFIG = {
-    UpdateInterval = 0.25,
-
-    MinUpdateInterval = 0.10,
-    MaxUpdateInterval = 1.00,
-
-    ESPMaxDistance = 300,
-
-    ShowDistance = true,
-    ShowNames = true,
-
-    -- Estrutura esperada:
-    --
-    -- ReplicatedStorage
-    --   Remotes
-    --      RequestTestProtection
-    --
-    ProtectionRemoteName = "RequestTestProtection",
-
-    PanelWidth = 400,
-    PanelHeight = 520,
-}
-
-------------------------------------------------------------
--- SERVIÇOS
-------------------------------------------------------------
 
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
-local UserInputService = game:GetService("UserInputService")
+local RunService = game:GetService("RunService")
 
 local LocalPlayer = Players.LocalPlayer
-local PlayerGui = LocalPlayer:WaitForChild("PlayerGui")
 
-------------------------------------------------------------
--- ESTADO DO SISTEMA
-------------------------------------------------------------
+local Remotes = ReplicatedStorage:WaitForChild("MM2Remotes")
 
-local State = {
-    ESP = false,
-    TestProtection = false,
+local ShootRemote = Remotes:WaitForChild("RequestSheriffShoot")
+local TeleportRemote = Remotes:WaitForChild("RequestMurdererTeleport")
+local AttackRemote = Remotes:WaitForChild("RequestMurdererAttack")
 
-    -- Controla as atualizações automáticas.
-    AutoUpdate = true,
+--------------------------------------------------
+-- CONFIGURAÇÃO
+--------------------------------------------------
 
-    -- Usado para encerrar o loop atual.
-    LoopToken = 0,
-
-    ServerProtectionAuthorized = false,
+local ESP = {
+    Sheriff = false,
+    Murderer = false,
+    Players = false
 }
 
-local Connections = {}
-local ESPObjects = {}
+local Noclip = false
+local AutoShoot = false
+local TeleportPlayers = false
+local AttackPlayers = false
 
-------------------------------------------------------------
--- FUNÇÕES BÁSICAS
-------------------------------------------------------------
+local Highlights = {}
 
-local function isAlive(object)
-    return object ~= nil and object.Parent ~= nil
+--------------------------------------------------
+-- GUI
+--------------------------------------------------
+
+local gui = Instance.new("ScreenGui")
+gui.Name = "MM2ControlPanel"
+gui.ResetOnSpawn = false
+gui.Parent = LocalPlayer:WaitForChild("PlayerGui")
+
+local Main = Instance.new("Frame")
+Main.Name = "Main"
+Main.Size = UDim2.fromOffset(330, 520)
+Main.Position = UDim2.new(0, 20, 0.5, -260)
+Main.BackgroundColor3 = Color3.fromRGB(25, 25, 32)
+Main.BorderSizePixel = 0
+Main.Parent = gui
+
+local corner = Instance.new("UICorner")
+corner.CornerRadius = UDim.new(0, 12)
+corner.Parent = Main
+
+--------------------------------------------------
+-- TÍTULO
+--------------------------------------------------
+
+local Title = Instance.new("TextLabel")
+Title.Size = UDim2.new(1, -50, 0, 45)
+Title.Position = UDim2.fromOffset(15, 5)
+Title.BackgroundTransparency = 1
+Title.Text = "MURDER MYSTERY"
+Title.TextColor3 = Color3.new(1, 1, 1)
+Title.TextSize = 20
+Title.Font = Enum.Font.GothamBold
+Title.TextXAlignment = Enum.TextXAlignment.Left
+Title.Parent = Main
+
+--------------------------------------------------
+-- BOTÃO MINIMIZAR
+--------------------------------------------------
+
+local Minimize = Instance.new("TextButton")
+Minimize.Size = UDim2.fromOffset(35, 35)
+Minimize.Position = UDim2.new(1, -42, 0, 8)
+Minimize.Text = "-"
+Minimize.TextSize = 22
+Minimize.Font = Enum.Font.GothamBold
+Minimize.TextColor3 = Color3.new(1, 1, 1)
+Minimize.BackgroundColor3 = Color3.fromRGB(45, 45, 55)
+Minimize.Parent = Main
+
+Instance.new("UICorner", Minimize).CornerRadius = UDim.new(0, 8)
+
+--------------------------------------------------
+-- SCROLL
+--------------------------------------------------
+
+local Scroll = Instance.new("ScrollingFrame")
+Scroll.Size = UDim2.new(1, -20, 1, -60)
+Scroll.Position = UDim2.fromOffset(10, 55)
+Scroll.BackgroundTransparency = 1
+Scroll.BorderSizePixel = 0
+Scroll.ScrollBarThickness = 5
+Scroll.Parent = Main
+
+local Layout = Instance.new("UIListLayout")
+Layout.Padding = UDim.new(0, 7)
+Layout.Parent = Scroll
+
+--------------------------------------------------
+-- FUNÇÃO PARA LABEL
+--------------------------------------------------
+
+local function CreateLabel(text)
+
+    local label = Instance.new("TextLabel")
+
+    label.Size = UDim2.new(1, -10, 0, 30)
+    label.BackgroundColor3 = Color3.fromRGB(35, 35, 45)
+
+    label.Text = text
+    label.TextColor3 = Color3.fromRGB(230, 230, 230)
+
+    label.TextSize = 14
+    label.Font = Enum.Font.Gotham
+
+    label.Parent = Scroll
+
+    Instance.new("UICorner", label).CornerRadius = UDim.new(0, 7)
+
+    return label
 end
 
-local function getCharacter(player)
-    if not player then
-        return nil
-    end
+--------------------------------------------------
+-- INFORMAÇÕES
+--------------------------------------------------
 
-    local character = player.Character
+local Info = CreateLabel("Carregando informações...")
 
-    if character and character.Parent then
-        return character
-    end
+local function GetRole()
 
-    return nil
+    -- O servidor deve manter esse atributo.
+    return LocalPlayer:GetAttribute("Role") or "Unknown"
+
 end
 
-local function getRoot(character)
-    if not character then
-        return nil
-    end
+local function GetRoundStatus()
 
-    return character:FindFirstChild("HumanoidRootPart")
+    return ReplicatedStorage:GetAttribute("RoundStatus") or "Waiting"
+
 end
 
-local function getHumanoid(character)
-    if not character then
-        return nil
-    end
+local function GetLevel()
 
-    return character:FindFirstChildOfClass("Humanoid")
+    return LocalPlayer:GetAttribute("Level") or 0
+
 end
 
-local function isCharacterAlive(player)
-    local character = getCharacter(player)
-    local humanoid = getHumanoid(character)
+local function CountAlive()
 
-    if humanoid and humanoid.Health > 0 then
-        return true
+    local count = 0
+
+    for _, player in ipairs(Players:GetPlayers()) do
+
+        if player:GetAttribute("Alive") == true then
+            count += 1
+        end
+
     end
 
-    return false
+    return count
+
 end
 
-------------------------------------------------------------
--- DISTÂNCIA
-------------------------------------------------------------
+local function UpdateInfo()
 
-local function getDistanceFromLocalPlayer(player)
-    local myCharacter = getCharacter(LocalPlayer)
-    local targetCharacter = getCharacter(player)
+    Info.Text =
+        "Player: " .. LocalPlayer.Name ..
+        "\nRole: " .. GetRole() ..
+        "\nRound: " .. GetRoundStatus() ..
+        "\nAlive: " .. CountAlive() ..
+        "\nLevel: " .. tostring(GetLevel())
 
-    local myRoot = getRoot(myCharacter)
-    local targetRoot = getRoot(targetCharacter)
+end
 
-    if not myRoot or not targetRoot then
-        return nil
+--------------------------------------------------
+-- BOTÕES
+--------------------------------------------------
+
+local Buttons = {}
+
+local function CreateToggle(name, callback)
+
+    local Button = Instance.new("TextButton")
+
+    Button.Size = UDim2.new(1, -10, 0, 38)
+    Button.BackgroundColor3 = Color3.fromRGB(45, 45, 55)
+
+    Button.TextColor3 = Color3.new(1, 1, 1)
+    Button.TextSize = 14
+    Button.Font = Enum.Font.GothamMedium
+
+    Button.Text = name .. " : OFF"
+
+    Button.Parent = Scroll
+
+    Instance.new("UICorner", Button).CornerRadius = UDim.new(0, 8)
+
+    local state = false
+
+    Button.MouseButton1Click:Connect(function()
+
+        state = not state
+
+        Button.Text =
+            name .. " : " .. (state and "ON" or "OFF")
+
+        callback(state)
+
+    end)
+
+    Buttons[name] = {
+        Button = Button,
+        GetState = function()
+            return state
+        end,
+        SetState = function(value)
+
+            state = value
+
+            Button.Text =
+                name .. " : " .. (state and "ON" or "OFF")
+
+            callback(state)
+
+        end
+    }
+
+    return Button
+
+end
+
+--------------------------------------------------
+-- ESP
+--------------------------------------------------
+
+local function RemoveHighlight(player)
+
+    if Highlights[player] then
+
+        Highlights[player]:Destroy()
+        Highlights[player] = nil
+
     end
 
-    return (myRoot.Position - targetRoot.Position).Magnitude
 end
 
-------------------------------------------------------------
--- PAPEL DO JOGADOR
-------------------------------------------------------------
+local function ApplyHighlight(player)
 
--- IMPORTANTE:
--- O cliente somente consulta um atributo que o próprio
--- jogo tenha decidido replicar.
-
-local function getRole(player)
-    if not player then
-        return nil
+    if player == LocalPlayer then
+        return
     end
 
     local role = player:GetAttribute("Role")
 
-    if role == "Sheriff" then
-        return "Sheriff"
-    end
-
-    if role == "Murderer" then
-        return "Murderer"
-    end
-
-    return nil
-end
-
-------------------------------------------------------------
--- GUI PRINCIPAL
-------------------------------------------------------------
-
-local ScreenGui = Instance.new("ScreenGui")
-ScreenGui.Name = "MM2ControlPanel"
-ScreenGui.ResetOnSpawn = false
-ScreenGui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
-ScreenGui.Parent = PlayerGui
-
-------------------------------------------------------------
--- PAINEL
-------------------------------------------------------------
-
-local MainFrame = Instance.new("Frame")
-MainFrame.Name = "MainFrame"
-MainFrame.Size = UDim2.fromOffset(
-    CONFIG.PanelWidth,
-    CONFIG.PanelHeight
-)
-MainFrame.Position = UDim2.fromScale(0.5, 0.5)
-MainFrame.AnchorPoint = Vector2.new(0.5, 0.5)
-MainFrame.BackgroundColor3 = Color3.fromRGB(24, 24, 30)
-MainFrame.BorderSizePixel = 0
-MainFrame.Parent = ScreenGui
-
-local MainCorner = Instance.new("UICorner")
-MainCorner.CornerRadius = UDim.new(0, 14)
-MainCorner.Parent = MainFrame
-
-local MainStroke = Instance.new("UIStroke")
-MainStroke.Thickness = 1
-MainStroke.Color = Color3.fromRGB(70, 70, 80)
-MainStroke.Parent = MainFrame
-
-------------------------------------------------------------
--- TÍTULO
-------------------------------------------------------------
-
-local Title = Instance.new("TextLabel")
-Title.Name = "Title"
-Title.Size = UDim2.new(1, -20, 0, 45)
-Title.Position = UDim2.fromOffset(10, 0)
-Title.BackgroundTransparency = 1
-Title.Text = "MM2 • CONTROL PANEL"
-Title.TextColor3 = Color3.fromRGB(255, 255, 255)
-Title.TextSize = 18
-Title.Font = Enum.Font.GothamBold
-Title.TextXAlignment = Enum.TextXAlignment.Left
-Title.Parent = MainFrame
-
-------------------------------------------------------------
--- STATUS GERAL
-------------------------------------------------------------
-
-local SystemStatus = Instance.new("TextLabel")
-SystemStatus.Size = UDim2.new(1, -20, 0, 25)
-SystemStatus.Position = UDim2.fromOffset(10, 42)
-SystemStatus.BackgroundTransparency = 1
-SystemStatus.Text = "Sistema: ATIVO"
-SystemStatus.TextColor3 = Color3.fromRGB(120, 255, 150)
-SystemStatus.TextSize = 12
-SystemStatus.Font = Enum.Font.GothamMedium
-SystemStatus.TextXAlignment = Enum.TextXAlignment.Left
-SystemStatus.Parent = MainFrame
-
-------------------------------------------------------------
--- SCROLL
-------------------------------------------------------------
-
-local Scroll = Instance.new("ScrollingFrame")
-Scroll.Name = "Content"
-Scroll.Size = UDim2.new(1, -20, 1, -75)
-Scroll.Position = UDim2.fromOffset(10, 70)
-Scroll.BackgroundTransparency = 1
-Scroll.BorderSizePixel = 0
-Scroll.ScrollBarThickness = 5
-Scroll.AutomaticCanvasSize = Enum.AutomaticSize.Y
-Scroll.CanvasSize = UDim2.new(0, 0, 0, 0)
-Scroll.Parent = MainFrame
-
-local Layout = Instance.new("UIListLayout")
-Layout.Padding = UDim.new(0, 7)
-Layout.SortOrder = Enum.SortOrder.LayoutOrder
-Layout.Parent = Scroll
-
-------------------------------------------------------------
--- SEÇÃO
-------------------------------------------------------------
-
-local function createSection(text)
-
-    local section = Instance.new("TextLabel")
-
-    section.Size = UDim2.new(1, -5, 0, 28)
-    section.BackgroundTransparency = 1
-
-    section.Text = text
-    section.TextColor3 = Color3.fromRGB(180, 180, 195)
-    section.TextSize = 13
-    section.Font = Enum.Font.GothamBold
-
-    section.TextXAlignment = Enum.TextXAlignment.Left
-
-    section.Parent = Scroll
-
-    return section
-end
-
-------------------------------------------------------------
--- BOTÃO
-------------------------------------------------------------
-
-local function createButton(text)
-
-    local button = Instance.new("TextButton")
-
-    button.Size = UDim2.new(1, -5, 0, 42)
-
-    button.BackgroundColor3 =
-        Color3.fromRGB(43, 43, 52)
-
-    button.Text = text
-
-    button.TextColor3 =
-        Color3.fromRGB(240, 240, 245)
-
-    button.TextSize = 13
-    button.Font = Enum.Font.GothamMedium
-
-    button.AutoButtonColor = true
-
-    button.Parent = Scroll
-
-    local corner = Instance.new("UICorner")
-    corner.CornerRadius = UDim.new(0, 8)
-    corner.Parent = button
-
-    return button
-end
-
-------------------------------------------------------------
--- TOGGLE
-------------------------------------------------------------
-
-local function createToggle(name, callback)
-
-    local button = createButton(name .. " [OFF]")
-
     local enabled = false
 
-    local function setState(value)
+    if role == "Sheriff" and ESP.Sheriff then
+        enabled = true
 
-        enabled = value
+    elseif role == "Murderer" and ESP.Murderer then
+        enabled = true
 
-        if enabled then
+    elseif role == "Innocent" and ESP.Players then
+        enabled = true
 
-            button.Text = name .. " [ON]"
-
-            button.BackgroundColor3 =
-                Color3.fromRGB(45, 115, 70)
-
-        else
-
-            button.Text = name .. " [OFF]"
-
-            button.BackgroundColor3 =
-                Color3.fromRGB(43, 43, 52)
-        end
     end
 
-    button.Activated:Connect(function()
-
-        setState(not enabled)
-
-        if callback then
-            callback(enabled)
-        end
-
-    end)
-
-    return button, setState
-end
-
-------------------------------------------------------------
--- INFORMAÇÕES DA PARTIDA
-------------------------------------------------------------
-
-createSection("INFORMAÇÕES DA PARTIDA")
-
-local RoundInfo = Instance.new("TextLabel")
-
-RoundInfo.Size = UDim2.new(1, -5, 0, 155)
-
-RoundInfo.BackgroundColor3 =
-    Color3.fromRGB(34, 34, 42)
-
-RoundInfo.TextColor3 =
-    Color3.fromRGB(235, 235, 240)
-
-RoundInfo.TextSize = 13
-RoundInfo.Font = Enum.Font.Gotham
-
-RoundInfo.TextWrapped = true
-
-RoundInfo.TextXAlignment =
-    Enum.TextXAlignment.Left
-
-RoundInfo.TextYAlignment =
-    Enum.TextYAlignment.Top
-
-RoundInfo.Text = "Carregando..."
-
-RoundInfo.Parent = Scroll
-
-local RoundCorner = Instance.new("UICorner")
-RoundCorner.CornerRadius = UDim.new(0, 8)
-RoundCorner.Parent = RoundInfo
-
-------------------------------------------------------------
--- DADOS DA RODADA
-------------------------------------------------------------
-
-local function getRoundStatus()
-
-    local value =
-        ReplicatedStorage:GetAttribute("RoundStatus")
-
-    if value == nil then
-        return "Aguardando..."
-    end
-
-    return tostring(value)
-end
-
-local function getRoundTime()
-
-    local value =
-        ReplicatedStorage:GetAttribute("RoundTime")
-
-    if typeof(value) == "number" then
-        return math.max(0, math.floor(value))
-    end
-
-    return 0
-end
-
-------------------------------------------------------------
--- ATUALIZAR INFORMAÇÕES
-------------------------------------------------------------
-
-local function updateRoundInfo()
-
-    if not isAlive(RoundInfo) then
+    if not enabled then
+        RemoveHighlight(player)
         return
     end
 
-    local alive = 0
-    local eliminated = 0
-
-    local sheriff = "Desconhecido"
-    local murderer = "Desconhecido"
-
-    for _, player in ipairs(Players:GetPlayers()) do
-
-        if isCharacterAlive(player) then
-            alive += 1
-        else
-            eliminated += 1
-        end
-
-        local role = getRole(player)
-
-        if role == "Sheriff" then
-            sheriff = player.Name
-
-        elseif role == "Murderer" then
-            murderer = player.Name
-        end
-    end
-
-    RoundInfo.Text =
-        "Jogador: " .. LocalPlayer.Name ..
-
-        "\n\nStatus: " ..
-        getRoundStatus() ..
-
-        "\nJogadores vivos: " ..
-        tostring(alive) ..
-
-        "\nJogadores eliminados: " ..
-        tostring(eliminated) ..
-
-        "\nTempo restante: " ..
-        tostring(getRoundTime()) ..
-        "s" ..
-
-        "\n\nSheriff: " ..
-        sheriff ..
-
-        "\nMurderer: " ..
-        murderer
-end
-
-------------------------------------------------------------
--- ESP
-------------------------------------------------------------
-
-local function removeESP(player)
-
-    local data = ESPObjects[player]
-
-    if not data then
-        return
-    end
-
-    if data.Highlight then
-        data.Highlight:Destroy()
-    end
-
-    if data.Billboard then
-        data.Billboard:Destroy()
-    end
-
-    ESPObjects[player] = nil
-end
-
-local function createESP(player)
-
-    if player == LocalPlayer then
-        return
-    end
-
-    local character =
-        getCharacter(player)
+    local character = player.Character
 
     if not character then
         return
     end
 
-    removeESP(player)
+    if not Highlights[player] then
 
-    --------------------------------------------------------
-    -- HIGHLIGHT
-    --------------------------------------------------------
+        local highlight = Instance.new("Highlight")
 
-    local highlight =
-        Instance.new("Highlight")
+        highlight.Name = "MM2ESP"
+        highlight.DepthMode = Enum.HighlightDepthMode.AlwaysOnTop
+        highlight.FillTransparency = 0.65
+        highlight.OutlineTransparency = 0
 
-    highlight.Name = "PlayerESP"
+        highlight.Parent = character
 
-    highlight.DepthMode =
-        Enum.HighlightDepthMode.AlwaysOnTop
-
-    highlight.FillTransparency = 0.75
-    highlight.OutlineTransparency = 0.1
-
-    highlight.Parent = character
-
-    --------------------------------------------------------
-    -- NOME
-    --------------------------------------------------------
-
-    local billboard =
-        Instance.new("BillboardGui")
-
-    billboard.Name = "PlayerESP_Name"
-
-    billboard.Size =
-        UDim2.fromOffset(240, 55)
-
-    billboard.StudsOffset =
-        Vector3.new(0, 3.2, 0)
-
-    billboard.AlwaysOnTop = true
-
-    billboard.Parent = character
-
-    local text =
-        Instance.new("TextLabel")
-
-    text.Size =
-        UDim2.fromScale(1, 1)
-
-    text.BackgroundTransparency = 1
-
-    text.TextColor3 =
-        Color3.new(1, 1, 1)
-
-    text.TextStrokeTransparency = 0.2
-
-    text.TextSize = 13
-
-    text.Font =
-        Enum.Font.GothamBold
-
-    text.Parent = billboard
-
-    ESPObjects[player] = {
-        Highlight = highlight,
-        Billboard = billboard,
-        Text = text,
-    }
-end
-
-------------------------------------------------------------
--- ATUALIZAR ESP
-------------------------------------------------------------
-
-local function updateESPPlayer(player)
-
-    if not State.ESP then
-        return
-    end
-
-    if player == LocalPlayer then
-        return
-    end
-
-    local character =
-        getCharacter(player)
-
-    if not character then
-        removeESP(player)
-        return
-    end
-
-    local data =
-        ESPObjects[player]
-
-    if not data then
-
-        createESP(player)
-
-        data =
-            ESPObjects[player]
-
-        if not data then
-            return
-        end
-    end
-
-    local distance =
-        getDistanceFromLocalPlayer(player)
-
-    --------------------------------------------------------
-    -- DISTÂNCIA MÁXIMA
-    --------------------------------------------------------
-
-    if distance and
-        distance > CONFIG.ESPMaxDistance then
-
-        data.Highlight.Enabled = false
-        data.Billboard.Enabled = false
-
-        return
-    end
-
-    data.Highlight.Enabled = true
-    data.Billboard.Enabled = true
-
-    --------------------------------------------------------
-    -- PAPEL
-    --------------------------------------------------------
-
-    local role =
-        getRole(player)
-
-    if role == "Sheriff" then
-
-        data.Highlight.FillColor =
-            Color3.fromRGB(50, 120, 255)
-
-        data.Highlight.OutlineColor =
-            Color3.fromRGB(100, 170, 255)
-
-    elseif role == "Murderer" then
-
-        data.Highlight.FillColor =
-            Color3.fromRGB(220, 50, 50)
-
-        data.Highlight.OutlineColor =
-            Color3.fromRGB(255, 90, 90)
+        Highlights[player] = highlight
 
     else
 
-        data.Highlight.FillColor =
-            Color3.fromRGB(220, 220, 220)
+        Highlights[player].Parent = character
 
-        data.Highlight.OutlineColor =
-            Color3.fromRGB(255, 255, 255)
     end
 
-    --------------------------------------------------------
-    -- TEXTO
-    --------------------------------------------------------
-
-    local displayText =
-        player.Name
-
-    if role then
-
-        displayText =
-            displayText ..
-            " [" ..
-            role ..
-            "]"
-    end
-
-    if CONFIG.ShowDistance and distance then
-
-        displayText =
-            displayText ..
-            "\n" ..
-            math.floor(distance) ..
-            " studs"
-    end
-
-    data.Text.Text =
-        displayText
 end
 
-------------------------------------------------------------
--- ATUALIZAR TODOS OS ESP
-------------------------------------------------------------
+local function UpdateESP()
 
-local function updateAllESP()
+    for _, player in ipairs(Players:GetPlayers()) do
+        ApplyHighlight(player)
+    end
 
-    if not State.ESP then
+end
+
+CreateToggle("ESP Sheriff", function(value)
+
+    ESP.Sheriff = value
+    UpdateESP()
+
+end)
+
+CreateToggle("ESP Murderer", function(value)
+
+    ESP.Murderer = value
+    UpdateESP()
+
+end)
+
+CreateToggle("ESP Players", function(value)
+
+    ESP.Players = value
+    UpdateESP()
+
+end)
+
+--------------------------------------------------
+-- NOCLIP
+--------------------------------------------------
+
+CreateToggle("Noclip", function(value)
+
+    Noclip = value
+
+end)
+
+RunService.Stepped:Connect(function()
+
+    if not Noclip then
         return
     end
+
+    local character = LocalPlayer.Character
+
+    if not character then
+        return
+    end
+
+    for _, object in ipairs(character:GetDescendants()) do
+
+        if object:IsA("BasePart") then
+            object.CanCollide = false
+        end
+
+    end
+
+end)
+
+--------------------------------------------------
+-- SHERIFF
+--------------------------------------------------
+
+CreateToggle("Auto Shoot", function(value)
+
+    AutoShoot = value
+
+    if not value then
+        return
+    end
+
+    if GetRole() ~= "Sheriff" then
+        AutoShoot = false
+        Buttons["Auto Shoot"].SetState(false)
+        return
+    end
+
+end)
+
+--------------------------------------------------
+-- MURDERER
+--------------------------------------------------
+
+CreateToggle("Teleport Players", function(value)
+
+    TeleportPlayers = value
+
+end)
+
+CreateToggle("Attack Players", function(value)
+
+    AttackPlayers = value
+
+end)
+
+--------------------------------------------------
+-- ENCONTRAR MURDERER
+--------------------------------------------------
+
+local function FindMurderer()
 
     for _, player in ipairs(Players:GetPlayers()) do
 
-        if player ~= LocalPlayer then
-            updateESPPlayer(player)
+        if player ~= LocalPlayer
+            and player:GetAttribute("Role") == "Murderer"
+            and player:GetAttribute("Alive") == true then
+
+            return player
+
         end
+
     end
+
+    return nil
+
 end
 
-------------------------------------------------------------
--- LIMPAR ESP
-------------------------------------------------------------
+--------------------------------------------------
+-- AUTO SHOOT
+--------------------------------------------------
 
-local function clearAllESP()
+local shootTimer = 0
 
-    for player in pairs(ESPObjects) do
-        removeESP(player)
-    end
-end
+RunService.Heartbeat:Connect(function(dt)
 
-------------------------------------------------------------
--- GARANTIR QUE O LOOP ESTEJA ATIVO
-------------------------------------------------------------
-
-local function startUpdateLoop()
-
-    if State.AutoUpdate then
+    if not AutoShoot then
         return
     end
 
-    State.AutoUpdate = true
+    if GetRole() ~= "Sheriff" then
+        AutoShoot = false
 
-    State.LoopToken += 1
-
-    local myToken =
-        State.LoopToken
-
-    task.spawn(function()
-
-        while State.AutoUpdate
-            and State.LoopToken == myToken
-            and ScreenGui.Parent do
-
-            updateRoundInfo()
-
-            if State.ESP then
-                updateAllESP()
-            end
-
-            task.wait(CONFIG.UpdateInterval)
+        if Buttons["Auto Shoot"] then
+            Buttons["Auto Shoot"].SetState(false)
         end
 
-    end)
+        return
+    end
+
+    if GetRoundStatus() ~= "Playing" then
+        AutoShoot = false
+
+        if Buttons["Auto Shoot"] then
+            Buttons["Auto Shoot"].SetState(false)
+        end
+
+        return
+    end
+
+    shootTimer += dt
+
+    if shootTimer < 0.25 then
+        return
+    end
+
+    shootTimer = 0
+
+    local murderer = FindMurderer()
+
+    if murderer then
+        ShootRemote:FireServer(murderer)
+    end
+
+end)
+
+--------------------------------------------------
+-- TELEPORT / ATAQUE
+--------------------------------------------------
+
+local function GetNearestValidTarget()
+
+    local character = LocalPlayer.Character
+
+    if not character then
+        return nil
+    end
+
+    local root = character:FindFirstChild("HumanoidRootPart")
+
+    if not root then
+        return nil
+    end
+
+    local closest
+    local distance = math.huge
+
+    for _, player in ipairs(Players:GetPlayers()) do
+
+        if player ~= LocalPlayer
+            and player:GetAttribute("Alive") == true
+            and player:GetAttribute("Role") ~= "Spectator" then
+
+            local targetCharacter = player.Character
+
+            if targetCharacter then
+
+                local targetRoot =
+                    targetCharacter:FindFirstChild("HumanoidRootPart")
+
+                if targetRoot then
+
+                    local d =
+                        (root.Position - targetRoot.Position).Magnitude
+
+                    if d < distance then
+
+                        distance = d
+                        closest = player
+
+                    end
+
+                end
+
+            end
+
+        end
+
+    end
+
+    return closest
+
 end
 
-------------------------------------------------------------
--- PARAR ATUALIZAÇÕES
-------------------------------------------------------------
+RunService.Heartbeat:Connect(function()
 
-local function stopUpdateLoop()
+    if GetRole() ~= "Murderer" then
+        return
+    end
 
-    State.AutoUpdate = false
+    if GetRoundStatus() ~= "Playing" then
+        return
+    end
 
-    State.LoopToken += 1
+    if TeleportPlayers then
+
+        local target = GetNearestValidTarget()
+
+        if target then
+            TeleportRemote:FireServer(target)
+        end
+
+    end
+
+    if AttackPlayers then
+
+        local target = GetNearestValidTarget()
+
+        if target then
+            AttackRemote:FireServer(target)
+        end
+
+    end
+
+end)
+
+--------------------------------------------------
+-- STOP ALL
+--------------------------------------------------
+
+local StopAll = Instance.new("TextButton")
+
+StopAll.Size = UDim2.new(1, -10, 0, 42)
+StopAll.BackgroundColor3 = Color3.fromRGB(170, 45, 45)
+
+StopAll.Text = "STOP ALL"
+StopAll.TextColor3 = Color3.new(1, 1, 1)
+StopAll.TextSize = 15
+StopAll.Font = Enum.Font.GothamBold
+
+StopAll.Parent = Scroll
+
+Instance.new("UICorner", StopAll).CornerRadius = UDim.new(0, 8)
+
+StopAll.MouseButton1Click:Connect(function()
+
+    for _, data in pairs(Buttons) do
+
+        data.SetState(false)
+
+    end
+
+    Noclip = false
+    AutoShoot = false
+    TeleportPlayers = false
+    AttackPlayers = false
+
+end)
+
+--------------------------------------------------
+-- MINIMIZAR
+--------------------------------------------------
+
+local minimized = false
+
+Minimize.MouseButton1Click:Connect(function()
+
+    minimized = not minimized
+
+    Scroll.Visible = not minimized
+
+    if minimized then
+        Main.Size = UDim2.fromOffset(330, 55)
+        Minimize.Text = "+"
+    else
+        Main.Size = UDim2.fromOffset(330, 520)
+        Minimize.Text = "-"
+    end
+
+end)
+
+--------------------------------------------------
+-- ATUALIZAÇÃO
+--------------------------------------------------
+
+Players.PlayerAdded:Connect(function(player)
+
+    player:GetAttributeChangedSignal("Role"):Connect(UpdateESP)
+    player:GetAttributeChangedSignal("Alive"):Connect(UpdateESP)
+
+end)
+
+for _, player in ipairs(Players:GetPlayers()) do
+
+    player:GetAttributeChangedSignal("Role"):Connect(UpdateESP)
+    player:GetAttributeChangedSignal("Alive"):Connect(UpdateESP)
+
 end
 
-------------------------------------------------------------
--- ESP TOGGLE
-------------------------------------------------------------
+LocalPlayer:GetAttributeChangedSignal("Role"):Connect(function()
 
-createSection("VISUALIZAÇÃO")
+    UpdateInfo()
+    UpdateESP()
 
-local ESPButton
-local SetESPState
+    if GetRole() ~= "Sheriff" then
 
-ESPButton, SetESPState =
-    createToggle(
-        "PLAYER ESP",
+        AutoShoot = false
+
+        if Buttons["Auto Shoot"] then
+            Buttons["Auto Shoot"].SetState(false)
+        end
+
+    end
+
+end)
+
+ReplicatedStorage:GetAttributeChangedSignal("RoundStatus"):Connect(function()
+
+    UpdateInfo()
+    UpdateESP()
+
+    if GetRoundStatus() ~= "Playing" then
+
+        AutoShoot = false
+        TeleportPlayers = false
+        AttackPlayers = false
+
+        if Buttons["Auto Shoot"] then
+            Buttons["Auto Shoot"].SetState(false)
+        end
+
+        if Buttons["Teleport Players"] then
+            Buttons["Teleport Players"].SetState(false)
+        end
+
+        if Buttons["Attack Players"] then
+            Buttons["Attack Players"].SetState(false)
+        end
+
+    end
+
+end)
+
+Players.PlayerRemoving:Connect(function(player)
+
+    RemoveHighlight(player)
+
+end)
+
+RunService.Heartbeat:Connect(UpdateInfo)
+
+UpdateInfo()
+UpdateESP()
